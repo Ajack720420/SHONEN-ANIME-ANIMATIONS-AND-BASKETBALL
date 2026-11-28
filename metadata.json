@@ -1,0 +1,8 @@
+{
+  "name": "CourtRig — 3D Basketball Defensive Animation Studio",
+  "description": "AAA NBA-grade 3D basketball blocking and stealing animations with Blender Python (.py), BVH motion capture, and GLB export for 3D games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
