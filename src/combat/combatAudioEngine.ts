@@ -778,6 +778,253 @@ class CombatAudioEngine {
       roar.stop(now + 0.48);
     }
   }
+
+  /** Iconic DBZ Budokai Burst Zone time-stop hyperspace activation boom + rising plasma whine! */
+  public playBurstZoneEnter(): void {
+    const r = this.ready();
+    if (!r) return;
+    const { ctx, out, now } = r;
+
+    // 1. Sub-bass time-stop drop
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(185, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.48);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, now);
+    sg.gain.linearRampToValueAtTime(0.65, now + 0.015);
+    sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+    sub.connect(sg);
+    sg.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.55);
+
+    // 2. Hyperspace vortex rising harmonic shimmer
+    const freqs = [240, 480, 720];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx === 0 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 2.8, now + 0.36);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.16 : 0.1, now + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.45);
+    });
+  }
+
+  /** High-speed Burst Zone strike / deflection clash SFX tailored to the exact weapon matchup! */
+  public playClashDeflect(
+    clashType:
+      | 'fistClash'
+      | 'bladeLock'
+      | 'kiCatch'
+      | 'arrowSlice'
+      | 'bulletSlice'
+      | 'projectileClash'
+      | 'gunFuWeave',
+  ): void {
+    const r = this.ready();
+    if (!r || !this.whiteNoiseBuf) return;
+    const { ctx, out, now } = r;
+
+    if (clashType === 'bladeLock' || clashType === 'arrowSlice' || clashType === 'bulletSlice') {
+      // Blazing steel-on-steel katana clang / ricochet ping!
+      const baseFreqs =
+        clashType === 'bulletSlice'
+          ? [2450, 3920, 5680]
+          : clashType === 'arrowSlice'
+            ? [1880, 3120, 4850]
+            : [1420, 2380, 3860];
+      const jitter = 0.92 + Math.random() * 0.16;
+      baseFreqs.forEach((f, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = idx === 0 ? 'square' : 'sine';
+        osc.frequency.setValueAtTime(f * jitter, now);
+        osc.frequency.exponentialRampToValueAtTime(f * jitter * 0.84, now + 0.16);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(idx === 0 ? 0.16 : 0.11, now + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
+        osc.connect(g);
+        g.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      });
+    } else if (clashType === 'projectileClash') {
+      // Midair Reishi/Bullet plasma detonation crack!
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(920 + Math.random() * 280, now);
+      osc.frequency.exponentialRampToValueAtTime(140, now + 0.18);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.28, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.22);
+    } else {
+      // Supersonic anime fist shockwave / ki palm catch boom!
+      const punch = ctx.createOscillator();
+      punch.type = 'sine';
+      punch.frequency.setValueAtTime(clashType === 'kiCatch' ? 280 : 210, now);
+      punch.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(0.0001, now);
+      pg.gain.linearRampToValueAtTime(0.42, now + 0.004);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      punch.connect(pg);
+      pg.connect(out);
+      punch.start(now);
+      punch.stop(now + 0.18);
+    }
+
+    // Crisp transient shock crack layer
+    const nSrc = ctx.createBufferSource();
+    nSrc.buffer = this.whiteNoiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = clashType === 'fistClash' ? 1200 : 2800;
+    bp.Q.value = 1.4;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.linearRampToValueAtTime(0.28, now + 0.003);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+    nSrc.connect(bp);
+    bp.connect(ng);
+    ng.connect(out);
+    nSrc.start(now, Math.random() * 0.3, 0.12);
+  }
+
+  /** Massive Burst Zone deadlock shatter & knockback finisher explosion! */
+  public playBurstFinisher(): void {
+    const r = this.ready();
+    if (!r || !this.pinkNoiseBuf) return;
+    const { ctx, out, now } = r;
+
+    const boom = ctx.createOscillator();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(160, now);
+    boom.frequency.exponentialRampToValueAtTime(24, now + 0.65);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.0001, now);
+    bg.gain.linearRampToValueAtTime(0.7, now + 0.01);
+    bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.7);
+    boom.connect(bg);
+    bg.connect(out);
+    boom.start(now);
+    boom.stop(now + 0.72);
+
+    const nSrc = ctx.createBufferSource();
+    nSrc.buffer = this.pinkNoiseBuf;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(3400, now);
+    lp.frequency.exponentialRampToValueAtTime(220, now + 0.58);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.linearRampToValueAtTime(0.45, now + 0.012);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+    nSrc.connect(lp);
+    lp.connect(ng);
+    ng.connect(out);
+    nSrc.start(now, 0, 0.65);
+  }
+
+  /** Crisp golden Perfect-Clash counter chime + electric sub-bass surge! */
+  public playPerfectClashSurge(): void {
+    const r = this.ready();
+    if (!r || !this.whiteNoiseBuf) return;
+    const { ctx, out, now } = r;
+
+    // Dual harmonic anime parry ring (1480 Hz + 2220 Hz)
+    const freqs = [1480, 2220];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(f * 1.12, now);
+      osc.frequency.exponentialRampToValueAtTime(f, now + 0.045);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.28 : 0.18, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    });
+
+    // Tight sub-bass counter thump
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(145, now);
+    sub.frequency.exponentialRampToValueAtTime(38, now + 0.2);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, now);
+    sg.gain.linearRampToValueAtTime(0.5, now + 0.005);
+    sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    sub.connect(sg);
+    sg.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.24);
+
+    // Electric spark crackle
+    const nSrc = ctx.createBufferSource();
+    nSrc.buffer = this.whiteNoiseBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 3200;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.linearRampToValueAtTime(0.24, now + 0.003);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    nSrc.connect(hp);
+    hp.connect(ng);
+    ng.connect(out);
+    nSrc.start(now, Math.random() * 0.2, 0.16);
+  }
+
+  /** Heavy arena crater slam + shattered stone crunch when defeated fighter hits the ground */
+  public playGroundCraterSlam(): void {
+    const r = this.ready();
+    if (!r || !this.pinkNoiseBuf) return;
+    const { ctx, out, now } = r;
+
+    const thud = ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(105, now);
+    thud.frequency.exponentialRampToValueAtTime(22, now + 0.42);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, now);
+    tg.gain.linearRampToValueAtTime(0.68, now + 0.006);
+    tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+    thud.connect(tg);
+    tg.connect(out);
+    thud.start(now);
+    thud.stop(now + 0.48);
+
+    const crunch = ctx.createBufferSource();
+    crunch.buffer = this.pinkNoiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(820, now);
+    bp.frequency.exponentialRampToValueAtTime(190, now + 0.36);
+    bp.Q.value = 0.85;
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.0001, now);
+    cg.gain.linearRampToValueAtTime(0.42, now + 0.008);
+    cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    crunch.connect(bp);
+    bp.connect(cg);
+    cg.connect(out);
+    crunch.start(now, 0, 0.4);
+  }
 }
 
 export const combatAudioEngine = new CombatAudioEngine();

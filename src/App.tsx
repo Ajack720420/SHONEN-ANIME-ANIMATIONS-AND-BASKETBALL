@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Archive,
   Box,
   ChevronDown,
-  ChevronUp,
   Download,
   Pause,
   Play,
@@ -111,10 +111,43 @@ export default function App() {
   const [cameraNonce, setCameraNonce] = useState(0);
   const [dockTab, setDockTab] = useState<DockTab>('animations');
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const dockBodyRef = useRef<HTMLDivElement | null>(null);
+  const [dockBodyHeight, setDockBodyHeight] = useState(236);
+  const prefersReducedMotion = useReducedMotion();
   const [exportOpen, setExportOpen] = useState(false);
   const [downloadingBlenderZip, setDownloadingBlenderZip] = useState(false);
   const [downloadingUnityZip, setDownloadingUnityZip] = useState(false);
   const [downloadToast, setDownloadToast] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (studioMode !== 'basketball') return;
+    const el = dockBodyRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const h = el.offsetHeight;
+      if (h > 0) setDockBodyHeight(h);
+    };
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [studioMode, dockTab]);
+
+  const dockSpring = useMemo(
+    () =>
+      prefersReducedMotion
+        ? { duration: 0.14, ease: 'easeOut' as const }
+        : {
+            type: 'spring' as const,
+            stiffness: 380,
+            damping: 32,
+            mass: 0.85,
+          },
+    [prefersReducedMotion],
+  );
 
   const activeClip = useMemo(
     () => ANIMATION_CLIPS.find((c) => c.id === activeClipId) ?? ANIMATION_CLIPS[0],
@@ -548,34 +581,48 @@ export default function App() {
       )}
 
       {/* Unified Collapsible Courtside Control Dock */}
-      <div
-        className={`pointer-events-auto fixed bottom-3.5 left-1/2 z-20 w-[min(1180px,96vw)] -translate-x-1/2 transition-transform duration-200 ease-out ${
-          dockCollapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
-        }`}
+      <motion.div
+        initial={false}
+        animate={{ y: dockCollapsed ? dockBodyHeight : 0 }}
+        transition={dockSpring}
+        className="pointer-events-auto fixed bottom-3.5 inset-x-0 mx-auto z-20 w-[min(1180px,96vw)] will-change-transform"
       >
         {/* Collapse / Expand Handle */}
         <div className="flex justify-center">
-          <button
+          <motion.button
             type="button"
             onClick={() => setDockCollapsed((c) => !c)}
+            aria-expanded={!dockCollapsed}
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+            transition={dockSpring}
             className="inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 border-amber-200/20 bg-[#17233B]/94 backdrop-blur-md px-4 py-1 text-[11px] font-semibold text-amber-200 hover:text-amber-50 transition-colors whitespace-nowrap"
           >
-            {dockCollapsed ? (
-              <>
-                <ChevronUp className="h-3.5 w-3.5" />
-                Show Playbook (H)
-              </>
-            ) : (
-              <>
-                <ChevronDown className="h-3.5 w-3.5" />
-                Hide Playbook (H)
-              </>
-            )}
-          </button>
+            <motion.span
+              initial={false}
+              animate={{ rotate: dockCollapsed ? 180 : 0 }}
+              transition={dockSpring}
+              className="inline-flex"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </motion.span>
+            {dockCollapsed ? 'Show Playbook (H)' : 'Hide Playbook (H)'}
+          </motion.button>
         </div>
 
         {/* Dock Body */}
-        <div className="overflow-hidden rounded-2xl border border-amber-200/20 bg-[#162138]/93 backdrop-blur-md shadow-2xl shadow-slate-950/50">
+        <motion.div
+          ref={dockBodyRef}
+          initial={false}
+          animate={{
+            opacity: dockCollapsed ? 0.45 : 1,
+            scale: dockCollapsed ? 0.992 : 1,
+          }}
+          transition={dockSpring}
+          aria-hidden={dockCollapsed}
+          className={`overflow-hidden rounded-2xl border border-amber-200/20 bg-[#162138]/93 backdrop-blur-md shadow-2xl shadow-slate-950/50 origin-top ${
+            dockCollapsed ? 'pointer-events-none' : ''
+          }`}
+        >
           <div className="h-[2px] w-full bg-gradient-to-r from-orange-600 via-amber-400 to-orange-500" />
           <div className="px-4 py-3">
             {/* Row 1: Shot-Clock Scrubber & Transport Controls */}
@@ -1115,8 +1162,8 @@ export default function App() {
               )}
             </div>
           </div>
-        </div>
-      </div>
+        </motion.div>
+      </motion.div>
 
       {/* Unity & Blender Category Export Modal */}
       <ExportModal

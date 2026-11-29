@@ -608,6 +608,8 @@ export interface UnityStageChoreographyJSON {
   targetActions: UnityTargetActionJSON[];
 }
 
+export type ComboContinuityMode = 'adaptive' | 'strictAerial' | 'legacy';
+
 export interface TimingSidecarJSON {
   name: string;
   frames: number;
@@ -620,6 +622,8 @@ export interface TimingSidecarJSON {
   weaponMode?: 'unarmed' | 'katana' | 'reishiBow' | 'dualPistols';
   styleGroup?: string;
   unityRole?: string;
+  continuityMode?: ComboContinuityMode;
+  adaptiveOverride?: boolean;
   choreography?: UnityStageChoreographyJSON;
   rangedVolley?: Array<{
     contactIndex: number;

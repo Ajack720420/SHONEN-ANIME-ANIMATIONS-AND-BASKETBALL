@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -8,6 +8,7 @@ import {
   CombatSolvedFrame,
   CombatSolvedTrack,
   CombatViewportOptions,
+  ComboContinuityMode,
   LimbCode,
 } from './combatRigSpec';
 import {
@@ -16,6 +17,12 @@ import {
   mirrorLimbCode,
   sampleSolvedCombatFrame,
 } from './combatSolver';
+import {
+  computeComboContinuityPlan,
+  evaluateStageTransformAtFrame,
+  predictProjectileIntercept,
+  sampleOpponentStateAt,
+} from './adaptiveContinuity';
 import { buildShonenDojo, DojoBuildResult } from './dojoBuilder';
 import { buildShonenFighterRig, FighterRigInstance } from './fighterRig';
 import { combatAudioEngine, CombatSfxConfig } from './combatAudioEngine';
@@ -46,6 +53,7 @@ interface CombatViewport3DProps {
   cameraResetNonce: number;
   viewportOptions: CombatViewportOptions;
   sfxConfig: CombatSfxConfig;
+  continuityMode?: ComboContinuityMode;
   onFrameAdvance: (trackIndex: number, frame: number, telemetry: CombatLiveTelemetry) => void;
   onImpactHit?: (info: { isHeavy: boolean; isKatana: boolean; isFinisher: boolean }) => void;
 }
@@ -118,14 +126,22 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
   cameraResetNonce,
   viewportOptions,
   sfxConfig,
+  continuityMode = 'adaptive',
   onFrameAdvance,
   onImpactHit,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  const continuityPlan = useMemo(
+    () => computeComboContinuityPlan(tracks, continuityMode),
+    [tracks, continuityMode],
+  );
+
   // Live mutable refs so the Three.js RAF loop stays rock-solid without recreating WebGL context
   const stateRef = useRef({
     tracks,
+    continuityMode,
+    continuityPlan,
     activeTrackIndex,
     floatFrame: currentFrame,
     isPlaying,
@@ -136,6 +152,7 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
     onFrameAdvance,
     onImpactHit,
     lastHitKey: '',
+    lastShockwaveKey: '',
     firedSfxKeys: new Set<string>(),
     hitstopRemainingSec: 0,
     shakeIntensity: 0,
@@ -144,6 +161,8 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
   });
 
   stateRef.current.tracks = tracks;
+  stateRef.current.continuityMode = continuityMode;
+  stateRef.current.continuityPlan = continuityPlan;
   stateRef.current.isPlaying = isPlaying;
   stateRef.current.playbackSpeed = playbackSpeed;
   stateRef.current.mirror = mirror;
@@ -247,6 +266,10 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
       antialias: true,
       powerPreference: 'high-performance',
     });
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -785,18 +808,23 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
             // If this transition isn't an authored exact chainFrom pair (e.g. Randomized or Custom Combo),
             // capture the outgoing skeletal pose & stage position for a silky-smooth cross-fade blend!
             const isExactAuthoredChain = nextTrack.clip.chainFrom?.clipId === prevTrack.clip.id;
+            const nextTrackPlan = s.continuityPlan.tracks[nextIdx];
+            const nextEffectiveChoreo =
+              nextTrackPlan?.effectiveChoreography ?? nextTrack.clip.stageChoreography;
             if (!isExactAuthoredChain) {
               const rawExit =
                 lastSolvedFrame ?? sampleSolvedCombatFrame(prevTrack, prevTrack.effectiveCancel);
               transitionFromFrame = alignSolvedFrameHemisphere(rawExit, nextTrack.frames[0]);
               transitionFromStagePos = [prevStagePos[0], prevStagePos[1], prevStagePos[2]];
               transitionFromStageYaw = prevStageYaw;
-              const nextStartY = nextTrack.clip.stageChoreography?.fighterPos?.[1] ?? 0;
-              const isVerticalSkyWarp = Math.abs(nextStartY - prevStagePos[1]) > 0.75;
+              const nextStartY = nextEffectiveChoreo?.fighterPos?.[1] ?? 0;
+              const isVerticalSkyWarp =
+                Math.abs(nextStartY - prevStagePos[1]) > 0.75 ||
+                Boolean(nextTrackPlan?.isAdaptiveAirMelee);
               transitionBlendStage = !isVerticalSkyWarp;
               const firstContact = nextTrack.effectiveContacts[0] ?? 12;
               transitionDurationFrames = isVerticalSkyWarp
-                ? Math.min(7, Math.max(4, Math.floor(firstContact * 0.55)))
+                ? Math.min(6, Math.max(3, Math.floor(firstContact * 0.45)))
                 : Math.min(11, Math.max(7, Math.floor(firstContact * 0.78)));
               transitionTargetTrackId = nextTrack.clip.id;
               transitionTargetTrackIdx = nextIdx;
@@ -821,12 +849,14 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
               curTrack = activeTracks[0];
               s.floatFrame = 0;
               s.lastHitKey = '';
+              s.lastShockwaveKey = '';
               s.firedSfxKeys.clear();
               fighter.resetTrail();
               dojo.dummyRig.reset();
             } else {
               s.floatFrame = s.floatFrame % Math.max(1, curTrack.effectiveTotalFrames);
               s.lastHitKey = '';
+              s.lastShockwaveKey = '';
               s.firedSfxKeys.clear();
               fighter.resetTrail();
               dojo.dummyRig.reset();
@@ -837,51 +867,27 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
         const clampedF = Math.max(0, Math.min(curTrack.effectiveTotalFrames, s.floatFrame));
         const frameInt = Math.round(clampedF);
 
-        // Evaluate optional 3D Stage Choreography (behind-dummy Shunpo teleports & sky-launch positioning!)
-        const choreo = curTrack.clip.stageChoreography;
-        let stagePos: [number, number, number] = choreo?.fighterPos
-          ? [choreo.fighterPos[0], choreo.fighterPos[1], choreo.fighterPos[2]]
-          : [0, 0, 0];
-        let stageYawDeg = choreo?.fighterYawDeg ?? 0;
+        // Evaluate deterministic opponent airborne trajectory & adaptive choreography plan
+        const trackPlan = s.continuityPlan.tracks[s.activeTrackIndex];
+        const choreo = trackPlan?.effectiveChoreography ?? curTrack.clip.stageChoreography;
+        const oppSample = sampleOpponentStateAt(s.continuityPlan, s.activeTrackIndex, clampedF);
+        const shockKey = oppSample.groundShockwave
+          ? `${s.activeTrackIndex}:${frameInt}:${oppSample.groundShockwave}`
+          : '';
+        const emitShock =
+          shockKey && shockKey !== s.lastShockwaveKey ? oppSample.groundShockwave : undefined;
+        if (emitShock) s.lastShockwaveKey = shockKey;
+        dojo.dummyRig.setDeterministicAirState(
+          oppSample.airY,
+          oppSample.airVelY,
+          oppSample.isAirborne,
+          emitShock,
+        );
 
-        if (choreo?.teleportAtFrame !== undefined && choreo.teleportToPos) {
-          const dashLen = choreo.dashFrames ?? 0;
-          if (dashLen > 0) {
-            const u = Math.max(0, Math.min(1, (clampedF - choreo.teleportAtFrame) / dashLen));
-            const ease = u * u * (3 - 2 * u);
-            stagePos = [
-              stagePos[0] + (choreo.teleportToPos[0] - stagePos[0]) * ease,
-              stagePos[1] + (choreo.teleportToPos[1] - stagePos[1]) * ease,
-              stagePos[2] + (choreo.teleportToPos[2] - stagePos[2]) * ease,
-            ];
-            if (choreo.teleportToYawDeg !== undefined) {
-              stageYawDeg = stageYawDeg + (choreo.teleportToYawDeg - stageYawDeg) * ease;
-            }
-          } else if (clampedF >= choreo.teleportAtFrame) {
-            stagePos = [
-              choreo.teleportToPos[0],
-              choreo.teleportToPos[1],
-              choreo.teleportToPos[2],
-            ];
-            if (choreo.teleportToYawDeg !== undefined) {
-              stageYawDeg = choreo.teleportToYawDeg;
-            }
-          }
-        }
-        if (
-          choreo?.secondTeleportAtFrame !== undefined &&
-          choreo.secondTeleportToPos &&
-          clampedF >= choreo.secondTeleportAtFrame
-        ) {
-          stagePos = [
-            choreo.secondTeleportToPos[0],
-            choreo.secondTeleportToPos[1],
-            choreo.secondTeleportToPos[2],
-          ];
-          if (choreo.secondTeleportToYawDeg !== undefined) {
-            stageYawDeg = choreo.secondTeleportToYawDeg;
-          }
-        }
+        // Shared 3D Stage Choreography transform (behind-dummy Shunpo, sky chases & adaptive mid-air flash-steps!)
+        const evaluatedStage = evaluateStageTransformAtFrame(choreo, clampedF);
+        let stagePos: [number, number, number] = evaluatedStage.pos;
+        let stageYawDeg = evaluatedStage.yawDeg;
 
         // Check whether an active seamless cross-fade blend is running on this link
         const isTransitionBlending =
@@ -974,8 +980,48 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
         const isPistolClip =
           curTrack.clip.weaponMode === 'dualPistols' || s.viewportOptions.showPistols;
         const isRangedClip = isBowClip || isPistolClip;
-        const dummyAirYNow = dojo.dummyRig.getAirHeight();
-        const dummyTargetWorld: [number, number, number] = [0, 1.18 + dummyAirYNow, 1.18];
+        const dummyTargetWorld: [number, number, number] = oppSample.targetWorld;
+
+        // Compute travel-time-led airborne target for ranged weapons (accounts for projectile flight time & opponent vertical velocity!)
+        const approxOriginWorld: [number, number, number] = [
+          stagePos[0],
+          stagePos[1] + 1.35,
+          stagePos[2],
+        ];
+        const projectileSpeedMps = isPistolClip ? 54 : 34;
+        const rangedLeadTarget: [number, number, number] =
+          oppSample.isAirborne && s.continuityMode !== 'legacy'
+            ? predictProjectileIntercept(
+                approxOriginWorld,
+                dummyTargetWorld,
+                oppSample.airVelY,
+                projectileSpeedMps,
+              )
+            : dummyTargetWorld;
+
+        // Procedural upper-body aiming toward airborne opponent for Bow & Dual Pistols!
+        // Smoothly blends head, neck, torso, shoulders & arms upward while preserving acrobatics & recovery poses.
+        if (
+          isRangedClip &&
+          !curTrack.clip.isLoop &&
+          oppSample.isAirborne &&
+          s.continuityMode === 'adaptive'
+        ) {
+          const lastContactF =
+            curTrack.effectiveContacts[curTrack.effectiveContacts.length - 1] ?? 18;
+          const rampIn = Math.min(1, clampedF / 4.0);
+          const recoveryFade =
+            clampedF > lastContactF + 7
+              ? Math.max(0.15, 1 - (clampedF - (lastContactF + 7)) / 9)
+              : 1.0;
+          const airBlend = Math.max(0, Math.min(1, (oppSample.airY - 0.15) / 0.55));
+          const aimWeight = rampIn * recoveryFade * airBlend;
+          fighter.applyProceduralAimTarget(
+            rangedLeadTarget,
+            aimWeight,
+            isBowClip ? 'bow' : 'pistols',
+          );
+        }
 
         // Animate live Quincy Reishi Bowstring tension, nocked glowing arrow & sacred pentacle halo!
         if (s.viewportOptions.showBow) {
@@ -999,14 +1045,14 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
           const isLichtAimUp = upcomingStyle === 'lichtRegen' && drawTension > 0.2;
           const aimVec: [number, number, number] = isLichtAimUp
             ? [
-                (dummyTargetWorld[0] - stagePos[0]) * 0.25,
+                (rangedLeadTarget[0] - stagePos[0]) * 0.25,
                 2.8,
-                (dummyTargetWorld[2] - stagePos[2]) * 0.35,
+                (rangedLeadTarget[2] - stagePos[2]) * 0.35,
               ]
             : [
-                dummyTargetWorld[0] - stagePos[0],
-                dummyTargetWorld[1] - (stagePos[1] + 1.32),
-                dummyTargetWorld[2] - stagePos[2],
+                rangedLeadTarget[0] - stagePos[0],
+                rangedLeadTarget[1] - (stagePos[1] + 1.32),
+                rangedLeadTarget[2] - stagePos[2],
               ];
           fighter.updateBowChargeState(
             drawTension,
@@ -1050,7 +1096,7 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
           fighter.updateDualPistolsState(
             leftPulse,
             rightPulse,
-            dummyTargetWorld,
+            rangedLeadTarget,
             aimBlend,
             isHeavySequence || curTrack.clip.unityRole === 'finisher',
             now * 0.001,
@@ -1223,7 +1269,7 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
                 }
               }
 
-              // Launch actual 3D glowing Reishi Spirit Arrows or Dual Pistol Tracer Bolts!
+              // Launch actual 3D glowing Reishi Spirit Arrows or Dual Pistol Tracer Bolts toward travel-time-led target!
               if (isPistolClip) {
                 const leftMuzzle = fighter.getPistolMuzzleWorld('L') ?? [
                   stagePos[0] + 0.25,
@@ -1239,9 +1285,14 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
                   volleySpec?.hand ?? (hitLimb === 'LH' ? 'L' : 'R');
                 const effHand: 'L' | 'R' | 'both' =
                   s.mirror && rawHand !== 'both' ? (rawHand === 'L' ? 'R' : 'L') : rawHand;
+                const muzzleRef = effHand === 'L' ? leftMuzzle : rightMuzzle;
+                const shotTarget =
+                  oppSample.isAirborne && s.continuityMode !== 'legacy'
+                    ? predictProjectileIntercept(muzzleRef, dummyTargetWorld, oppSample.airVelY, 54)
+                    : dummyTargetWorld;
                 spawnReishiVolley(
-                  effHand === 'L' ? leftMuzzle : rightMuzzle,
-                  dummyTargetWorld,
+                  muzzleRef,
+                  shotTarget,
                   volleyStyle,
                   volleySpec?.arrowCount,
                   volleySpec?.colorHex,
@@ -1253,9 +1304,13 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
                   stagePos[1] + 1.38,
                   stagePos[2] + 0.45,
                 ];
+                const shotTarget =
+                  oppSample.isAirborne && s.continuityMode !== 'legacy'
+                    ? predictProjectileIntercept(origin, dummyTargetWorld, oppSample.airVelY, 34)
+                    : dummyTargetWorld;
                 spawnReishiVolley(
                   origin,
-                  dummyTargetWorld,
+                  shotTarget,
                   volleyStyle,
                   volleySpec?.arrowCount,
                   volleySpec?.colorHex,
@@ -1316,12 +1371,6 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
                   fromBehind,
                   attackYawRad,
                 );
-
-                // Trigger sky-launch / mid-air juggle / meteor floor-spike choreography on matching contact index!
-                const airAct = choreo?.dummyActions?.find((a) => a.contactIndex === ci);
-                if (airAct) {
-                  dojo.dummyRig.triggerAirAction(airAct.action, airAct.targetY);
-                }
               }
             }
           }
@@ -1453,14 +1502,23 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
           cameraGoalRef.current.active = false;
         }
       } else if (activeTracks.length > 0) {
-        const curClip = activeTracks[Math.min(s.activeTrackIndex, activeTracks.length - 1)]?.clip;
-        if (curClip?.stageChoreography) {
-          const dummyAirY = dojo.dummyRig.getAirHeight();
-          const fighterY = fighter.root.position.y;
+        const safeIdx = Math.min(s.activeTrackIndex, activeTracks.length - 1);
+        const curClip = activeTracks[safeIdx]?.clip;
+        const curPlan = s.continuityPlan.tracks[safeIdx];
+        const dummyAirY = dojo.dummyRig.getAirHeight();
+        const fighterY = fighter.root.position.y;
+        const hasDynamicFraming =
+          Boolean(curClip?.stageChoreography) ||
+          Boolean(curPlan?.effectiveChoreography) ||
+          dummyAirY > 0.25 ||
+          fighterY > 0.25;
+        if (hasDynamicFraming && curClip) {
           const isRangedStyle =
             curClip.weaponMode === 'reishiBow' || curClip.weaponMode === 'dualPistols';
           const focusX = fighter.root.position.x * (isRangedStyle ? 0.42 : 0.25);
-          const focusY = (isRangedStyle ? 1.02 : 1.05) + Math.max(dummyAirY, fighterY) * (isRangedStyle ? 0.56 : 0.68);
+          const focusY =
+            (isRangedStyle ? 1.02 : 1.05) +
+            Math.max(dummyAirY, fighterY) * (isRangedStyle ? 0.56 : 0.68);
           const focusZ = isRangedStyle ? (fighter.root.position.z + 1.18) * 0.48 : 1.15;
           const trackAlpha = 1 - Math.exp(-5.0 * dt);
           controls.target.x += (focusX - controls.target.x) * trackAlpha;
@@ -1529,6 +1587,7 @@ export const CombatViewport3D: React.FC<CombatViewport3DProps> = ({
       }
       envTex.dispose();
       pmrem.dispose();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

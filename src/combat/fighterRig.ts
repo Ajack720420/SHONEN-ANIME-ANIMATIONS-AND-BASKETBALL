@@ -44,6 +44,33 @@ export interface FighterRigInstance {
     isHeavyCharge: boolean,
     timeSec?: number,
   ) => void;
+  applyProceduralAimTarget: (
+    targetWorld: [number, number, number],
+    weight: number,
+    mode: 'bow' | 'pistols',
+  ) => void;
+  /** Defensive Quincy Reishi Bow-Shield guard & melee bow-limb riposte stance! */
+  applyBowShieldParryPose: (
+    weight: number,
+    impactPulse: number,
+    parryTilt: number,
+    isCounterBash: boolean,
+    timeSec?: number,
+  ) => void;
+  /** Matrix / Equilibrium Dual-Pistol slip, duck, and lateral weave evasion while firing! */
+  applyGunKataWeavePose: (
+    weavePhase: number,
+    intensity: number,
+    isFiring: boolean,
+  ) => void;
+  /** Full skeletal Shonen hit-reaction & knockout choreography (replaces rigid plank tilting!) */
+  applyDefeatReactionPose: (
+    reaction: 'knockbackSpin' | 'skyLaunchDrop' | 'shatterKneel',
+    progress: number,
+    timeSec?: number,
+  ) => void;
+  /** Tints & fades translucent additive speed-clone afterimage ghosts (no-op on standard rigs) */
+  setGhostAppearance: (colorHex: number, opacity: number) => void;
   resetTrail: () => void;
   dispose: () => void;
 }
@@ -328,7 +355,8 @@ function createSculptedHandVisuals(
  * Generates a crisp procedural katana tsuka-ito diamond wrap texture (obsidian cotton wrap
  * over deep crimson samegawa rayskin diamonds) for the Zanpakuto hilt.
  */
-function createTsukaWrapTexture(): THREE.CanvasTexture {
+function createTsukaWrapTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -405,11 +433,11 @@ function buildZanpakutoSword(disposables: Array<{ dispose: () => void }>): Zanpa
   group.name = 'BleachZanpakuto';
 
   const wrapTex = createTsukaWrapTexture();
-  disposables.push(wrapTex);
+  if (wrapTex) disposables.push(wrapTex);
 
   const tsukaMat = new THREE.MeshStandardMaterial({
-    map: wrapTex,
-    color: 0xffffff,
+    ...(wrapTex ? { map: wrapTex } : {}),
+    color: wrapTex ? 0xffffff : 0x1b1e28,
     roughness: 0.86,
     metalness: 0.04,
   });
@@ -642,6 +670,9 @@ interface QuincyReishiBowBuild {
   stringUpper: THREE.Mesh;
   stringLower: THREE.Mesh;
   nockedArrowGroup: THREE.Group;
+  shieldGroup: THREE.Group;
+  shieldFaceMat: THREE.MeshBasicMaterial;
+  shieldRimMat: THREE.MeshBasicMaterial;
   coreMat: THREE.MeshStandardMaterial;
   auraMat: THREE.MeshBasicMaterial;
   stringMat: THREE.MeshBasicMaterial;
@@ -845,6 +876,43 @@ function buildQuincyReishiBow(disposables: Array<{ dispose: () => void }>): Quin
   releaseOriginMarker.position.set(0, 0, 0.34);
   group.add(releaseOriginMarker);
 
+  // 11. Quincy Blut Vene / Reishi Barrier Hex-Shield (flares across the bow limbs during defensive melee parries!)
+  const shieldGroup = new THREE.Group();
+  shieldGroup.position.set(0, 0, 0.16);
+  shieldGroup.visible = false;
+
+  const shieldFaceMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.32,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const shieldRimMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f8ff,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const hexFaceGeo = new THREE.CircleGeometry(0.46, 6);
+  const hexRimGeo = new THREE.RingGeometry(0.42, 0.48, 6);
+  const hexInnerGeo = new THREE.RingGeometry(0.22, 0.25, 6);
+  const shieldBarGeo = new THREE.BoxGeometry(0.86, 0.018, 0.012);
+  disposables.push(shieldFaceMat, shieldRimMat, hexFaceGeo, hexRimGeo, hexInnerGeo, shieldBarGeo);
+
+  const hexFace = new THREE.Mesh(hexFaceGeo, shieldFaceMat);
+  const hexRim = new THREE.Mesh(hexRimGeo, shieldRimMat);
+  const hexInner = new THREE.Mesh(hexInnerGeo, shieldRimMat);
+  const crossV = new THREE.Mesh(shieldBarGeo, shieldRimMat);
+  crossV.rotation.z = Math.PI / 2;
+  const crossH = new THREE.Mesh(shieldBarGeo, shieldRimMat);
+  crossH.scale.x = 0.72;
+  shieldGroup.add(hexFace, hexRim, hexInner, crossV, crossH);
+  group.add(shieldGroup);
+
   return {
     group,
     haloRing,
@@ -854,6 +922,9 @@ function buildQuincyReishiBow(disposables: Array<{ dispose: () => void }>): Quin
     stringUpper,
     stringLower,
     nockedArrowGroup,
+    shieldGroup,
+    shieldFaceMat,
+    shieldRimMat,
     coreMat,
     auraMat,
     stringMat,
@@ -1072,9 +1143,11 @@ function buildShonenPistol(
  *  - Optional 9-part procedural Bleach Zanpakuto katana mounted cleanly in the dominant sword hand
  *  - Dynamic glowing ribbon energy smear trail (limb smear or full-blade Getsuga slash crescent!)
  */
-export function buildShonenFighterRig(): FighterRigInstance {
+export function buildShonenFighterRig(theme: 'hero' | 'rival' | 'ghost' = 'hero'): FighterRigInstance {
+  const isRival = theme === 'rival';
+  const isGhost = theme === 'ghost';
   const root = new THREE.Group();
-  root.name = 'ShonenFighterRig';
+  root.name = isGhost ? 'ShonenGhostAfterimageRig' : isRival ? 'ShonenRivalRig' : 'ShonenFighterRig';
 
   const disposables: Array<{ dispose: () => void }> = [];
 
@@ -1095,39 +1168,49 @@ export function buildShonenFighterRig(): FighterRigInstance {
     }
   }
 
-  // --- Rich Stylized Martial-Arts PBR Materials ---
-  const orangeFabricTex = createGiFabricTexture('#ef5f1a', '#9c2d06');
-  const navyFabricTex = createGiFabricTexture('#172546', '#0a1022');
-  const crestTex = createMartialCrestTexture();
-  disposables.push(orangeFabricTex, navyFabricTex, crestTex);
+  // --- Rich Stylized Martial-Arts PBR Materials (Hero Orange/Navy vs Rival Obsidian/Crimson) ---
+  const orangeFabricTex = isGhost
+    ? null
+    : isRival
+      ? createGiFabricTexture('#1e2235', '#0d101c')
+      : createGiFabricTexture('#ef5f1a', '#9c2d06');
+  const navyFabricTex = isGhost
+    ? null
+    : isRival
+      ? createGiFabricTexture('#3b1224', '#1a0610')
+      : createGiFabricTexture('#172546', '#0a1022');
+  const crestTex = isGhost ? null : createMartialCrestTexture();
+  if (orangeFabricTex) disposables.push(orangeFabricTex);
+  if (navyFabricTex) disposables.push(navyFabricTex);
+  if (crestTex) disposables.push(crestTex);
 
   const giOrangeMat = new THREE.MeshStandardMaterial({
     map: orangeFabricTex,
     color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.03,
+    roughness: isRival ? 0.68 : 0.78,
+    metalness: isRival ? 0.14 : 0.03,
   });
   const giLapelMat = new THREE.MeshStandardMaterial({
     map: orangeFabricTex,
-    color: 0xff7b36,
-    roughness: 0.74,
-    metalness: 0.03,
+    color: isRival ? 0xe11d48 : 0xff7b36,
+    roughness: 0.7,
+    metalness: isRival ? 0.16 : 0.03,
   });
   const giDarkNavyMat = new THREE.MeshStandardMaterial({
     map: navyFabricTex,
     color: 0xffffff,
-    roughness: 0.66,
-    metalness: 0.08,
+    roughness: 0.64,
+    metalness: 0.1,
   });
   const crimsonAccentMat = new THREE.MeshStandardMaterial({
-    color: 0xd13228,
-    roughness: 0.54,
-    metalness: 0.12,
+    color: isRival ? 0xf43f5e : 0xd13228,
+    roughness: 0.48,
+    metalness: 0.16,
   });
   const goldTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xf6bc42,
-    roughness: 0.34,
-    metalness: 0.58,
+    color: isRival ? 0xc084fc : 0xf6bc42,
+    roughness: 0.3,
+    metalness: 0.64,
   });
   const crestMat = new THREE.MeshStandardMaterial({
     map: crestTex,
@@ -1135,24 +1218,26 @@ export function buildShonenFighterRig(): FighterRigInstance {
     metalness: 0.05,
   });
   const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xecba92,
+    color: isRival ? 0xe0b191 : 0xecba92,
     roughness: 0.48,
     metalness: 0.02,
   });
   const shadowSkinMat = new THREE.MeshStandardMaterial({
-    color: 0xdca57c,
+    color: isRival ? 0xc99674 : 0xdca57c,
     roughness: 0.52,
     metalness: 0.02,
   });
   const headMat = new THREE.MeshStandardMaterial({
-    color: 0x262e42,
-    roughness: 0.46,
-    metalness: 0.16,
+    color: isRival ? 0x161724 : 0x262e42,
+    roughness: 0.42,
+    metalness: 0.22,
   });
   const visorMat = new THREE.MeshStandardMaterial({
-    color: 0x101726,
-    roughness: 0.22,
-    metalness: 0.52,
+    color: isRival ? 0x2b0a18 : 0x101726,
+    emissive: isRival ? 0xe11d48 : 0x000000,
+    emissiveIntensity: isRival ? 0.55 : 0,
+    roughness: 0.2,
+    metalness: 0.56,
   });
   const bootSoleMat = new THREE.MeshStandardMaterial({
     color: 0x191e29,
@@ -2010,13 +2095,16 @@ export function buildShonenFighterRig(): FighterRigInstance {
     // Orient bow cleanly along firing vector (+Z toward target) with subtle anime cant
     if (aimDirWorld) {
       _vBowAim.set(aimDirWorld[0], aimDirWorld[1], aimDirWorld[2]);
-      _qRootInv.copy(root.quaternion).invert();
+      root.getWorldQuaternion(_qRootInv).invert();
       _vBowAim.applyQuaternion(_qRootInv);
     } else {
       _vBowAim.subVectors(_vBowHand, _vDrawHand);
       if (_vBowAim.lengthSq() < 0.04) _vBowAim.set(0, 0, 1);
     }
     _vBowAim.normalize();
+
+    // Hide defensive hex-shield during normal archery draw/release
+    reishiBow.shieldGroup.visible = false;
 
     // Build orthonormal bow frame: +Z = aim forward, +Y = upright with slight stylish 12deg cant
     const cantRad = (bowSide === 'L' ? 0.20 : -0.20) * (isHeavyCharge ? 1.25 : 0.85);
@@ -2362,6 +2450,556 @@ export function buildShonenFighterRig(): FighterRigInstance {
     if (visible) updateBoneOverlay();
   };
 
+  // Pre-allocated scratch math objects for zero-GC procedural airborne target aiming
+  const _vAimTargetLocal = new THREE.Vector3();
+  const _vAimChestLocal = new THREE.Vector3();
+  const _vAimDelta = new THREE.Vector3();
+  const _qAimPitch = new THREE.Quaternion();
+  const _qAimYaw = new THREE.Quaternion();
+  const _qAimStep = new THREE.Quaternion();
+  const _vYAxis = new THREE.Vector3(0, 1, 0);
+
+  /**
+   * Procedurally pitches and yaws the fighter's spine, neck, head, shoulders, and arms
+   * toward an airborne opponent during ranged attacks (Bow & Dual Pistols), blending
+   * naturally into the authored animation while automatically yielding during inverted
+   * acrobatics (upside-down jumps, backflips, cartwheels) and recovery poses.
+   */
+  const applyProceduralAimTarget = (
+    targetWorld: [number, number, number],
+    weight: number,
+    mode: 'bow' | 'pistols',
+  ) => {
+    const clampedWeight = Math.max(0, Math.min(1, weight));
+    if (clampedWeight <= 0.01) return;
+
+    root.updateMatrixWorld(true);
+
+    // Check hips upright orientation so inverted flips, cartwheels, and backflips stay 100% authentic!
+    const hq = bones.Hips.quaternion;
+    const hipsUpY = 1 - 2 * (hq.x * hq.x + hq.z * hq.z);
+    const uprightFactor = Math.max(0, Math.min(1, (hipsUpY - 0.32) / 0.48));
+    const effectiveWeight = clampedWeight * uprightFactor;
+    if (effectiveWeight <= 0.01) return;
+
+    _vAimTargetLocal.set(targetWorld[0], targetWorld[1], targetWorld[2]);
+    root.worldToLocal(_vAimTargetLocal);
+
+    bones.Spine2.getWorldPosition(_vAimChestLocal);
+    root.worldToLocal(_vAimChestLocal);
+
+    _vAimDelta.subVectors(_vAimTargetLocal, _vAimChestLocal);
+    const horizDist = Math.hypot(_vAimDelta.x, _vAimDelta.z);
+    if (horizDist < 0.15) return;
+
+    // In Three.js fighter local space (+X left, +Y up, +Z forward):
+    // Negative rotation around local +X pitches torso/head/arms UPWARD toward +Y!
+    const rawElevRad = Math.atan2(_vAimDelta.y, horizDist);
+    // Subtract gentle baseline eye/chest offset (~0.06 rad) so grounded opponents don't over-pitch
+    const targetPitchRad = Math.max(-0.92, Math.min(0.35, -rawElevRad)) * effectiveWeight;
+
+    // Horizontal yaw toward target relative to fighter forward +Z
+    const rawYawRad = Math.atan2(_vAimDelta.x, Math.max(0.2, _vAimDelta.z));
+    const targetYawRad = Math.max(-0.55, Math.min(0.55, rawYawRad)) * effectiveWeight;
+
+    if (Math.abs(targetPitchRad) < 0.015 && Math.abs(targetYawRad) < 0.015) return;
+
+    const applyBonePitchYaw = (bone: THREE.Group, pitchShare: number, yawShare: number) => {
+      _qAimYaw.setFromAxisAngle(_vYAxis, targetYawRad * yawShare);
+      _qAimPitch.setFromAxisAngle(_vXAxis, targetPitchRad * pitchShare);
+      _qAimStep.multiplyQuaternions(_qAimYaw, _qAimPitch);
+      bone.quaternion.premultiply(_qAimStep).normalize();
+    };
+
+    // Anatomically smooth kinematic distribution: spine arches naturally, neck/head lock eyes on airborne target!
+    applyBonePitchYaw(bones.Spine, 0.12, 0.12);
+    applyBonePitchYaw(bones.Spine1, 0.16, 0.16);
+    applyBonePitchYaw(bones.Spine2, 0.22, 0.22);
+    applyBonePitchYaw(bones.Neck, 0.16, 0.18);
+    applyBonePitchYaw(bones.Head, 0.30, 0.28);
+
+    // Subtle shoulder & arm elevation so bow grip, bowstring line, and dual pistol barrels track upward naturally
+    if (mode === 'bow') {
+      const bowShoulder = bowSide === 'L' ? bones.LeftShoulder : bones.RightShoulder;
+      const bowArm = bowSide === 'L' ? bones.LeftArm : bones.RightArm;
+      const drawArm = bowSide === 'L' ? bones.RightArm : bones.LeftArm;
+      applyBonePitchYaw(bowShoulder, 0.14, 0.06);
+      applyBonePitchYaw(bowArm, 0.36, 0.12);
+      // Draw hand dips slightly below bow line to keep a believable archer draw plane!
+      applyBonePitchYaw(drawArm, 0.22, 0.08);
+    } else {
+      applyBonePitchYaw(bones.LeftShoulder, 0.10, 0.05);
+      applyBonePitchYaw(bones.RightShoulder, 0.10, 0.05);
+      applyBonePitchYaw(bones.LeftArm, 0.32, 0.10);
+      applyBonePitchYaw(bones.RightArm, 0.32, 0.10);
+    }
+
+    root.updateMatrixWorld(true);
+    updateBoneOverlay();
+  };
+
+  // Pre-allocated scratch euler/quats for Burst Zone defensive bow-shield & gun-kata weave poses
+  const _eGuard = new THREE.Euler(0, 0, 0, 'XYZ');
+  const _qGuardTarget = new THREE.Quaternion();
+  const _vZAxis = new THREE.Vector3(0, 0, 1);
+
+  /**
+   * Defensive Quincy Reishi Bow-Shield Stance:
+   * Holds the glowing Reishi Bow diagonally across the chest/head like a spirit-energy buckler
+   * with a flaring hexagonal Blut Vene barrier, bracing knees & torso against incoming melee
+   * slashes/punches, OR driving the bow limbs forward in a close-quarters shield riposte bash!
+   */
+  const applyBowShieldParryPose = (
+    weight: number,
+    impactPulse: number,
+    parryTilt: number,
+    isCounterBash: boolean,
+    timeSec = 0,
+  ) => {
+    if (!bowVisible) return;
+    const w = Math.max(0, Math.min(1, weight));
+    if (w <= 0.01) {
+      reishiBow.shieldGroup.visible = false;
+      return;
+    }
+
+    const s = bowSide === 'L' ? 1 : -1;
+    const bash = isCounterBash ? 1 : 0;
+    const recoil = Math.max(0, Math.min(1, impactPulse));
+
+    const slerpBone = (bone: THREE.Group, rx: number, ry: number, rz: number, blend: number) => {
+      _eGuard.set(rx, ry, rz, 'XYZ');
+      _qGuardTarget.setFromEuler(_eGuard);
+      bone.quaternion.slerp(_qGuardTarget, Math.max(0, Math.min(1, blend)));
+    };
+
+    // Low braced martial defensive posture (hips drop slightly & coil back on impact!)
+    bones.Hips.position.y = bones.Hips.position.y * (1 - w * 0.35) + (0.86 - recoil * 0.05) * (w * 0.35);
+    bones.Hips.position.z = bones.Hips.position.z * (1 - w * 0.6) + (bash * 0.14 - recoil * 0.1) * (w * 0.6);
+
+    slerpBone(bones.Hips, 0.12 + recoil * 0.08, -s * (0.42 - bash * 0.52), -s * 0.06, w * 0.82);
+    slerpBone(bones.Spine, 0.14 + recoil * 0.12, s * (0.16 + bash * 0.25), 0, w * 0.85);
+    slerpBone(bones.Spine1, 0.1, s * (0.14 + bash * 0.22), 0, w * 0.85);
+    slerpBone(bones.Spine2, 0.06 - bash * 0.1, s * (0.1 + bash * 0.18), 0, w * 0.85);
+    slerpBone(bones.Neck, -0.1, -s * 0.12, 0, w * 0.85);
+    slerpBone(bones.Head, -0.08, -s * 0.14, 0, w * 0.9);
+
+    // Planted defensive martial legs (front knee bent, rear leg braced back!)
+    const leadThigh = bowSide === 'L' ? bones.LeftUpLeg : bones.RightUpLeg;
+    const leadShin = bowSide === 'L' ? bones.LeftLeg : bones.RightLeg;
+    const rearThigh = bowSide === 'L' ? bones.RightUpLeg : bones.LeftUpLeg;
+    const rearShin = bowSide === 'L' ? bones.RightLeg : bones.LeftLeg;
+    slerpBone(leadThigh, -0.46, s * 0.12, -s * 0.14, w * 0.72);
+    slerpBone(leadShin, 0.62, 0, 0, w * 0.72);
+    slerpBone(rearThigh, 0.22, -s * 0.18, s * 0.18, w * 0.72);
+    slerpBone(rearShin, 0.34, 0, 0, w * 0.72);
+
+    // Bow Arm: Raised across chest/forehead in a rock-solid diagonal tonfa/shield guard (or shoving forward on counter bash!)
+    const bowArm = bowSide === 'L' ? bones.LeftArm : bones.RightArm;
+    const bowFore = bowSide === 'L' ? bones.LeftForeArm : bones.RightForeArm;
+    const supportArm = bowSide === 'L' ? bones.RightArm : bones.LeftArm;
+    const supportFore = bowSide === 'L' ? bones.RightForeArm : bones.LeftForeArm;
+
+    slerpBone(
+      bowArm,
+      -0.95 - bash * 0.35 + recoil * 0.18,
+      -s * (0.58 - bash * 0.38),
+      s * (0.52 - bash * 0.2),
+      w * 0.92,
+    );
+    slerpBone(
+      bowFore,
+      -0.42 + bash * 0.28,
+      -s * (0.95 - bash * 0.35),
+      s * 0.34,
+      w * 0.92,
+    );
+
+    // Support / Free Arm: Braced tightly behind the bow riser to absorb steel/ki-fist shockwaves!
+    slerpBone(
+      supportArm,
+      -0.88 - bash * 0.25,
+      s * (0.72 - bash * 0.3),
+      -s * 0.42,
+      w * 0.9,
+    );
+    slerpBone(
+      supportFore,
+      -0.36,
+      s * (1.12 - bash * 0.45),
+      -s * 0.28,
+      w * 0.9,
+    );
+
+    root.updateMatrixWorld(true);
+
+    // Position the Reishi Bow squarely across the defensive guard plane right on the braced bow hand!
+    const bowHandBone = bowSide === 'L' ? bones.LeftHand : bones.RightHand;
+    bowHandBone.getWorldPosition(_vBowHand);
+    root.worldToLocal(_vBowHand);
+    reishiBow.group.position.copy(_vBowHand);
+
+    // Tilt the bow sharply across the body (diagonal buckler/tonfa angle!) facing straight forward (+Z)
+    _vBowAim.set(0, 0.08 * recoil, 1).normalize();
+    const shieldCant = s * (0.86 + parryTilt * 0.32 - bash * 0.45);
+    _vBowUp.set(Math.sin(shieldCant), Math.cos(shieldCant), 0).normalize();
+    _vBowRight.crossVectors(_vBowUp, _vBowAim).normalize();
+    _vBowUp.crossVectors(_vBowAim, _vBowRight).normalize();
+    _mBowBasis.makeBasis(_vBowRight, _vBowUp, _vBowAim);
+    reishiBow.group.quaternion.setFromRotationMatrix(_mBowBasis);
+    reishiBow.group.updateMatrixWorld(true);
+
+    // Keep bowstring straight & blazing as an energy parry edge, hide arrow
+    reishiBow.nockedArrowGroup.visible = false;
+    _vBowNock.set(0, 0, -0.18);
+    const alignGuardString = (mesh: THREE.Mesh, tip: THREE.Vector3) => {
+      _vBowMid.addVectors(tip, _vBowNock).multiplyScalar(0.5);
+      mesh.position.copy(_vBowMid);
+      _vDir.subVectors(_vBowNock, tip);
+      const segLen = Math.max(0.01, _vDir.length());
+      _vDir.divideScalar(segLen);
+      _qAlign.setFromUnitVectors(_vUp, _vDir);
+      mesh.quaternion.copy(_qAlign);
+      const thick = 1.65 + recoil * 1.4;
+      mesh.scale.set(thick, segLen, thick);
+    };
+    alignGuardString(reishiBow.stringUpper, reishiBow.topTipLocal);
+    alignGuardString(reishiBow.stringLower, reishiBow.bottomTipLocal);
+
+    // Flare the Hexagonal Quincy Blut Vene / Reishi Barrier Shield on the front of the bow!
+    reishiBow.shieldGroup.visible = true;
+    const shieldScale = (0.95 + recoil * 0.45 + bash * 0.25) * w;
+    reishiBow.shieldGroup.scale.set(shieldScale, shieldScale * 1.15, 1);
+    reishiBow.shieldGroup.rotation.z = timeSec * 1.8;
+    reishiBow.shieldFaceMat.color.setHex(recoil > 0.35 ? 0xe0f8ff : 0x38bdf8);
+    reishiBow.shieldFaceMat.opacity = 0.24 + recoil * 0.42 + bash * 0.16;
+    reishiBow.shieldRimMat.color.setHex(recoil > 0.35 ? 0xffffff : 0x7dd3fc);
+    reishiBow.shieldRimMat.opacity = 0.78 + recoil * 0.22;
+
+    reishiBow.haloRing.rotation.z = -timeSec * 6.5;
+    reishiBow.haloRing.scale.setScalar(1.35 + recoil * 0.55);
+    reishiBow.coreMat.emissive.setHex(recoil > 0.35 ? 0xbae6fd : 0x0ea5e9);
+    reishiBow.coreMat.emissiveIntensity = 2.1 + recoil * 1.8;
+    reishiBow.auraMat.color.setHex(recoil > 0.35 ? 0xffffff : 0x38bdf8);
+    reishiBow.auraMat.opacity = 0.55 + recoil * 0.38;
+
+    updateBoneOverlay();
+  };
+
+  /**
+   * Matrix / Equilibrium Dual-Pistol Gun-Kata Weave Layer:
+   * Dynamically slips the torso laterally & ducks under incoming sword slashes or punches
+   * while snapping pistol shoulders cleanly around the dodge plane to return fire!
+   * Yields automatically during inverted flips/cartwheels so acrobatic clips stay 100% pure.
+   */
+  const applyGunKataWeavePose = (
+    weavePhase: number,
+    intensity: number,
+    isFiring: boolean,
+  ) => {
+    const clampedInt = Math.max(0, Math.min(1, intensity));
+    if (clampedInt <= 0.01) return;
+
+    // Respect inverted acrobatics (upside-down jump fire, cartwheels, backflips)
+    const hq = bones.Hips.quaternion;
+    const hipsUpY = 1 - 2 * (hq.x * hq.x + hq.z * hq.z);
+    const uprightFactor = Math.max(0, Math.min(1, (hipsUpY - 0.45) / 0.4));
+    const w = clampedInt * uprightFactor;
+    if (w <= 0.01) return;
+
+    const slipSin = Math.sin(weavePhase);
+    const duckCos = Math.abs(Math.sin(weavePhase));
+    const leanBack = Math.max(0, Math.cos(weavePhase * 1.5)) * 0.42;
+
+    // Lateral slip & low athletic bob out of the blade/fist centerline!
+    bones.Hips.position.x += slipSin * 0.28 * w;
+    bones.Hips.position.y -= duckCos * 0.14 * w;
+    bones.Hips.position.z -= leanBack * 0.16 * w;
+
+    const addLocalAxis = (bone: THREE.Group, axis: THREE.Vector3, rad: number) => {
+      _qAimStep.setFromAxisAngle(axis, rad);
+      bone.quaternion.premultiply(_qAimStep).normalize();
+    };
+
+    // Matrix torso slip-lean + counter-rotating head keeping ice-cold eye contact!
+    addLocalAxis(bones.Spine, _vZAxis, -slipSin * 0.24 * w);
+    addLocalAxis(bones.Spine, _vXAxis, -leanBack * 0.35 * w);
+    addLocalAxis(bones.Spine1, _vZAxis, -slipSin * 0.22 * w);
+    addLocalAxis(bones.Spine1, _vYAxis, slipSin * 0.28 * w);
+    addLocalAxis(bones.Spine2, _vXAxis, -leanBack * 0.32 * w);
+    addLocalAxis(bones.Neck, _vZAxis, slipSin * 0.22 * w);
+    addLocalAxis(bones.Head, _vZAxis, slipSin * 0.2 * w);
+    addLocalAxis(bones.Head, _vXAxis, leanBack * 0.42 * w);
+
+    // Snap-extend the lead pistol shoulder cleanly past the slip to counter-fire!
+    if (isFiring) {
+      const fireArm = slipSin >= 0 ? bones.LeftArm : bones.RightArm;
+      const offArm = slipSin >= 0 ? bones.RightArm : bones.LeftArm;
+      addLocalAxis(fireArm, _vXAxis, -0.34 * w);
+      addLocalAxis(offArm, _vYAxis, (slipSin >= 0 ? 0.28 : -0.28) * w);
+    }
+
+    root.updateMatrixWorld(true);
+    updateBoneOverlay();
+  };
+
+  /**
+   * Full 22-Bone Skeletal Shonen Defeat / Hit-Reaction & Knockout Choreography:
+   * - progress < 0 (-1..0): Guard-broken open stagger right before the finisher connects
+   * - 'shatterKneel': Shock recoil -> stumbling back -> dramatic one-knee slam & chest clutch
+   * - 'knockbackSpin': Gut-punch C-fold -> airborne arched blowback -> floor bounce & side-sprawl KO
+   * - 'skyLaunchDrop': Chin-snap sky rocket -> 360 deg apex back-somersault -> crater face-down slam
+   */
+  const applyDefeatReactionPose = (
+    reaction: 'knockbackSpin' | 'skyLaunchDrop' | 'shatterKneel',
+    progress: number,
+    timeSec = 0,
+  ) => {
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+    const smooth = (e0: number, e1: number, x: number) => {
+      const u = clamp01((x - e0) / Math.max(1e-5, e1 - e0));
+      return u * u * (3 - 2 * u);
+    };
+    const setBone = (bone: THREE.Group, rx: number, ry: number, rz: number, blend = 1.0) => {
+      _eGuard.set(rx, ry, rz, 'XYZ');
+      _qGuardTarget.setFromEuler(_eGuard);
+      if (blend >= 0.999) {
+        bone.quaternion.copy(_qGuardTarget);
+      } else {
+        bone.quaternion.slerp(_qGuardTarget, clamp01(blend));
+      }
+    };
+
+    // Hide bow energy shield if loser was a Quincy whose guard just shattered
+    reishiBow.shieldGroup.visible = false;
+
+    // Pre-impact guard-break stagger (-1..0) so loser reels visibly before the decisive blow!
+    if (progress < 0) {
+      const s = clamp01(1 + progress); // 0 -> 1 approaching impact
+      const wobble = Math.sin(timeSec * 18) * 0.08 * s;
+      bones.Hips.position.set(wobble * 0.4, 0.89 - s * 0.04, -0.08 * s);
+      setBone(bones.Hips, -0.14 * s, 0.16 * s, wobble, 0.85);
+      setBone(bones.Spine, -0.12 * s, -0.1 * s, 0, 0.85);
+      setBone(bones.Spine1, -0.14 * s, -0.08 * s, 0, 0.85);
+      setBone(bones.Spine2, -0.12 * s, 0.06 * s, 0, 0.85);
+      setBone(bones.Neck, -0.18 * s, 0, 0, 0.85);
+      setBone(bones.Head, -0.22 * s, 0, wobble, 0.85);
+      // Arms blown wide open out of guard!
+      setBone(bones.LeftArm, -0.52, 0.18, 0.78 + s * 0.35, 0.85);
+      setBone(bones.LeftForeArm, -0.75, 0, 0, 0.85);
+      setBone(bones.RightArm, -0.46, -0.18, -0.72 - s * 0.35, 0.85);
+      setBone(bones.RightForeArm, -0.68, 0, 0, 0.85);
+      setBone(bones.LeftUpLeg, -0.34, 0.08, 0.12, 0.8);
+      setBone(bones.LeftLeg, 0.56, 0, 0, 0.8);
+      setBone(bones.RightUpLeg, 0.18, -0.08, -0.14, 0.8);
+      setBone(bones.RightLeg, 0.42, 0, 0, 0.8);
+      root.updateMatrixWorld(true);
+      updateBoneOverlay();
+      return;
+    }
+
+    const p = clamp01(progress);
+    const breath = Math.sin(timeSec * 2.9) * 0.04;
+
+    if (reaction === 'shatterKneel') {
+      // Stage 1 (0..0.26): Shock recoil & backward stagger
+      // Stage 2 (0.26..0.68): Front knee buckles, rear knee slams to floor, hand clutches chest
+      // Stage 3 (0.68..1.00): Exhausted one-knee collapse with left palm braced on arena floor
+      const shockT = smooth(0.0, 0.24, p);
+      const kneelT = smooth(0.24, 0.68, p);
+      const settleT = smooth(0.68, 1.0, p);
+      const staggerBob = Math.sin(shockT * Math.PI * 2) * 0.06 * (1 - kneelT);
+
+      const hipY = mix(0.92 + staggerBob, 0.44, kneelT) - settleT * 0.02 + breath * 0.15 * settleT;
+      bones.Hips.position.set(0, hipY, -0.06 * shockT);
+
+      const hipRx = mix(-0.22 * shockT, 0.16, kneelT);
+      const hipRy = mix(-0.18 * shockT, 0.22, kneelT);
+      setBone(bones.Hips, hipRx, hipRy, mix(0.08 * shockT, -0.06, kneelT));
+
+      const spineRx = mix(-0.24 * shockT, 0.28 + settleT * 0.06 + breath * 0.35, kneelT);
+      setBone(bones.Spine, spineRx, mix(0.12 * shockT, -0.14, kneelT), 0);
+      setBone(bones.Spine1, spineRx * 0.95, mix(0.1 * shockT, -0.12, kneelT), 0);
+      setBone(bones.Spine2, spineRx * 0.88 + breath * 0.6, mix(0.08 * shockT, -0.1, kneelT), 0);
+      setBone(bones.Neck, mix(-0.28 * shockT, 0.26 + breath * 0.4, kneelT), 0, 0);
+      setBone(bones.Head, mix(-0.36 * shockT, 0.48 + settleT * 0.12 + breath * 0.5, kneelT), mix(0.14 * shockT, -0.18, kneelT), 0);
+
+      // Legs: Left foot planted forward, right knee dropped cleanly onto the dojo floor!
+      setBone(bones.LeftUpLeg, mix(-0.28, -1.34, kneelT), mix(0.06, 0.18, kneelT), mix(0.08, 0.16, kneelT));
+      setBone(bones.LeftLeg, mix(0.45, 1.38, kneelT), 0, 0);
+      setBone(bones.LeftFoot, mix(0, -0.08, kneelT), 0, 0);
+
+      setBone(bones.RightUpLeg, mix(0.18, 0.24, kneelT), mix(-0.08, -0.14, kneelT), mix(-0.1, -0.12, kneelT));
+      setBone(bones.RightLeg, mix(0.32, 1.72, kneelT), 0, 0);
+      setBone(bones.RightFoot, mix(0, 0.55, kneelT), 0, 0);
+
+      // Left Arm reaches down to brace palm on the floor; Right Arm clutches wounded chest!
+      setBone(bones.LeftShoulder, 0, 0, mix(-0.06, 0.12, kneelT));
+      setBone(bones.LeftArm, mix(-0.42, -0.78, kneelT), mix(0.15, -0.12, kneelT), mix(0.75 * shockT, 0.18, kneelT));
+      setBone(bones.LeftForeArm, mix(-0.65, -0.16, kneelT), 0, 0);
+
+      setBone(bones.RightShoulder, 0, 0, mix(0.06, -0.12, kneelT));
+      setBone(bones.RightArm, mix(-0.32, -0.82, kneelT), mix(-0.15, 0.62, kneelT), mix(-0.82 * shockT, 0.24, kneelT));
+      setBone(bones.RightForeArm, mix(-0.55, -1.48, kneelT), 0, 0);
+    } else if (reaction === 'knockbackSpin') {
+      // Stage 1 (0..0.16): Violent gut-punch C-fold recoil
+      // Stage 2 (0.16..0.58): Airborne horizontal blowback arc with arms/legs trailing
+      // Stage 3 (0.58..0.78): Floor slam bounce & skid onto back/side
+      // Stage 4 (0.78..1.00): Grounded exhausted side-sprawl KO (hips resting at y=0.15m!)
+      const foldT = smooth(0.0, 0.16, p);
+      const airT = smooth(0.16, 0.58, p);
+      const landT = smooth(0.58, 0.78, p);
+      const downT = smooth(0.78, 1.0, p);
+
+      const bounceY = p >= 0.58 && p <= 0.78 ? Math.sin(((p - 0.58) / 0.2) * Math.PI) * 0.24 : 0;
+      const hipY = mix(mix(0.96, 0.88, foldT), 0.15, landT) + bounceY;
+      bones.Hips.position.set(0, hipY, 0);
+
+      // Smoothly pitch hips from gut-fold (-0.42) -> flat on back (-1.50) with natural side roll!
+      const hipRx = mix(mix(-0.1, -0.44, foldT), -1.5, smooth(0.14, 0.62, p));
+      const hipRz = mix(0, 0.34, landT) + Math.sin(airT * Math.PI) * 0.28;
+      const hipRy = mix(0, -0.18, landT);
+      setBone(bones.Hips, hipRx, hipRy, hipRz);
+
+      // Gut-fold curls forward hard at impact, opens into arched flight, then relaxes weakly on floor
+      const foldCurve = foldT * (1 - smooth(0.18, 0.42, p));
+      const archCurve = airT * (1 - landT);
+      const spRx = foldCurve * 0.38 - archCurve * 0.14 + downT * (0.08 + breath * 0.4);
+      setBone(bones.Spine, spRx, mix(0, 0.1, landT), 0);
+      setBone(bones.Spine1, spRx * 1.05, 0, mix(0, -0.08, landT));
+      setBone(bones.Spine2, spRx + breath * 0.5 * downT, 0, 0);
+      setBone(bones.Neck, foldCurve * 0.32 - archCurve * 0.22 + downT * 0.12, mix(0, -0.22, landT), 0);
+      setBone(bones.Head, foldCurve * 0.42 - archCurve * 0.32 + downT * 0.16, mix(0, -0.52, landT), mix(0, 0.18, landT));
+
+      // Arms: blown wide during flight, then left arm sprawled on floor & right arm over stomach!
+      setBone(
+        bones.LeftArm,
+        mix(mix(-0.78, -1.68, airT), -0.34, landT),
+        mix(0, 0.18, landT),
+        mix(mix(0.68, 0.92, airT), 1.18, landT),
+      );
+      setBone(bones.LeftForeArm, mix(mix(-0.85, -0.52, airT), -0.42, landT), 0, 0);
+
+      setBone(
+        bones.RightArm,
+        mix(mix(-0.74, -1.52, airT), -0.62, landT),
+        mix(0, 0.42, landT),
+        mix(mix(-0.68, -0.88, airT), 0.18, landT),
+      );
+      setBone(bones.RightForeArm, mix(mix(-0.82, -0.58, airT), -1.24, landT), 0, 0);
+
+      // Legs: knees yank up on gut punch, trail in flight, then settle with one knee bent up on floor!
+      setBone(
+        bones.LeftUpLeg,
+        mix(mix(-0.92, -0.55, airT), -0.58, landT),
+        mix(0, 0.14, landT),
+        mix(0.12, 0.22, landT),
+      );
+      setBone(bones.LeftLeg, mix(mix(1.42, 0.98, airT), 1.08, landT), 0, 0);
+      setBone(bones.LeftFoot, mix(0.35, 0.15, landT), 0, 0);
+
+      setBone(
+        bones.RightUpLeg,
+        mix(mix(-0.72, -0.18, airT), -0.1, landT),
+        mix(0, -0.12, landT),
+        mix(-0.12, -0.22, landT),
+      );
+      setBone(bones.RightLeg, mix(mix(1.18, 0.52, airT), 0.28, landT), 0, 0);
+      setBone(bones.RightFoot, mix(0.4, 0.25, landT), 0, 0);
+    } else {
+      // 'skyLaunchDrop': Chin-snap sky rocket -> full 360 deg apex back-somersault -> crater face-down slam!
+      const launchT = smooth(0.0, 0.22, p);
+      const tumbleT = smooth(0.22, 0.62, p);
+      const slamT = smooth(0.62, 0.80, p);
+      const sprawlT = smooth(0.80, 1.0, p);
+
+      const bounceY = p >= 0.62 && p <= 0.8 ? Math.sin(((p - 0.62) / 0.18) * Math.PI) * 0.3 : 0;
+      const hipY = mix(0.95, 0.14, slamT) + bounceY;
+      bones.Hips.position.set(0, hipY, 0);
+
+      // Full continuous backward somersault from -0.35 rad through -4.71 rad (which equals +1.57 rad face-down!)
+      const hipRx = mix(-0.35 * launchT, -Math.PI * 1.5, tumbleT);
+      const hipRz = mix(0, -0.18, slamT);
+      setBone(bones.Hips, hipRx, 0, hipRz);
+
+      const tuck = Math.sin(tumbleT * Math.PI);
+      const spRx = mix(-0.22 * launchT, 0.16 * tuck, tumbleT) * (1 - slamT) + sprawlT * (-0.06 + breath * 0.35);
+      setBone(bones.Spine, spRx, 0, 0);
+      setBone(bones.Spine1, spRx, 0, 0);
+      setBone(bones.Spine2, spRx - breath * 0.4 * sprawlT, 0, 0);
+      setBone(bones.Neck, mix(-0.34 * launchT, -0.18, slamT), mix(0, 0.35, slamT), 0);
+      setBone(bones.Head, mix(-0.56 * launchT, -0.26, slamT), mix(0, 0.78, slamT), mix(0, -0.18, slamT));
+
+      // Arms flung skyward on uppercut, wheeling through flip, then sprawled out across crater floor!
+      setBone(
+        bones.LeftArm,
+        mix(-2.15 * launchT - 0.2 * tuck, -2.28, slamT),
+        0,
+        mix(0.65 * launchT, 0.64, slamT),
+      );
+      setBone(bones.LeftForeArm, mix(-0.45 - 0.65 * tuck, -0.68, slamT), 0, 0);
+
+      setBone(
+        bones.RightArm,
+        mix(-2.05 * launchT - 0.2 * tuck, -1.18, slamT),
+        0,
+        mix(-0.65 * launchT, -0.94, slamT),
+      );
+      setBone(bones.RightForeArm, mix(-0.48 - 0.65 * tuck, -0.58, slamT), 0, 0);
+
+      // Legs trail under launch, tuck at somersault apex, then sprawl flat face-down in crater!
+      setBone(bones.LeftUpLeg, mix(0.22 * launchT - 0.85 * tuck, 0.08, slamT), 0, mix(0.1, 0.24, slamT));
+      setBone(bones.LeftLeg, mix(0.48 + 0.95 * tuck, 0.38, slamT), 0, 0);
+      setBone(bones.LeftFoot, mix(0.45, 0.55, slamT), 0, 0);
+
+      setBone(bones.RightUpLeg, mix(0.16 * launchT - 0.65 * tuck, -0.16, slamT), 0, mix(-0.1, -0.22, slamT));
+      setBone(bones.RightLeg, mix(0.56 + 0.85 * tuck, 0.72, slamT), 0, 0);
+      setBone(bones.RightFoot, mix(0.45, 0.52, slamT), 0, 0);
+    }
+
+    root.updateMatrixWorld(true);
+    updateBoneOverlay();
+  };
+
+  // Ghost Speed-Clone Mode: swap all mesh materials to one lightweight additive hologram material!
+  let ghostMat: THREE.MeshBasicMaterial | null = null;
+  if (isGhost) {
+    ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.32,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    disposables.push(ghostMat);
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        m.castShadow = false;
+        m.receiveShadow = false;
+        if (m !== trailLine) {
+          m.material = ghostMat!;
+        }
+      }
+    });
+    trailLine.visible = false;
+    reachMarker.visible = false;
+    boneOverlayGroup.visible = false;
+    root.visible = false;
+  }
+
+  const setGhostAppearance = (colorHex: number, opacity: number) => {
+    if (!ghostMat) return;
+    if (opacity <= 0.015) {
+      root.visible = false;
+      return;
+    }
+    root.visible = true;
+    ghostMat.color.setHex(colorHex);
+    ghostMat.opacity = Math.max(0, Math.min(0.75, opacity));
+  };
+
   const dispose = () => {
     for (const d of disposables) d.dispose();
   };
@@ -2385,6 +3023,11 @@ export function buildShonenFighterRig(): FighterRigInstance {
     getPistolMuzzleWorld,
     updateBowChargeState,
     updateDualPistolsState,
+    applyProceduralAimTarget,
+    applyBowShieldParryPose,
+    applyGunKataWeavePose,
+    applyDefeatReactionPose,
+    setGhostAppearance,
     resetTrail,
     dispose,
   };

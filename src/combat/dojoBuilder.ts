@@ -31,6 +31,13 @@ export interface SparringDummyRig {
     targetY?: number,
   ) => void;
   getAirHeight: () => number;
+  getAirVelocity: () => number;
+  setDeterministicAirState: (
+    airY: number,
+    airVelY: number,
+    isAirborne: boolean,
+    shockwave?: 'launch' | 'slam',
+  ) => void;
   update: (dt: number) => void;
   reset: () => void;
 }
@@ -316,6 +323,8 @@ function buildSparringDummy(): SparringDummyRig {
   let airHoverTimer = 0;
   let airSpinZ = 0;
   let airSpinZVel = 0;
+  let deterministicAirDriven = false;
+  let prevDeterministicAirY = 0;
 
   const triggerGroundWave = (colorHex: number) => {
     groundWaveProgress = 0;
@@ -423,42 +432,64 @@ function buildSparringDummy(): SparringDummyRig {
     getAirHeight() {
       return airY;
     },
+    getAirVelocity() {
+      return airVelY;
+    },
+    setDeterministicAirState(nextAirY, nextAirVelY, isAirborne, shockwave) {
+      deterministicAirDriven = true;
+      const wasGrounded = prevDeterministicAirY <= 0.05;
+      const nowGrounded = nextAirY <= 0.05;
+      if (shockwave === 'launch' || (wasGrounded && nextAirY > 0.18 && nextAirVelY > 3)) {
+        triggerGroundWave(0x38bdf8);
+        airSpinZVel = 3.8;
+      } else if (shockwave === 'slam' || (!wasGrounded && nowGrounded && prevDeterministicAirY > 0.35)) {
+        triggerGroundWave(0xff451f);
+        rig.recoilPitchVel = 4.6;
+      }
+      airY = Math.max(0, nextAirY);
+      airVelY = nextAirVelY;
+      airState = isAirborne ? (nextAirVelY > 1.5 ? 'rising' : nextAirVelY < -6 ? 'spiking' : 'hover') : 'grounded';
+      prevDeterministicAirY = airY;
+      pivot.position.y = 0.11 + airY;
+    },
     update(dt: number) {
       const step = Math.min(dt, 0.05);
 
-      // Airborne launch / hang-juggle / meteor-spike physics
-      if (airState === 'rising') {
-        airY += airVelY * step;
-        const distLeft = airTargetY - airY;
-        if (distLeft <= 0.08 || airVelY <= 0.4) {
-          airY = airTargetY;
-          airVelY = 0;
-          airState = 'hover';
-        } else {
-          // Exponential ease into dramatic anime mid-air suspension apex
-          airVelY = Math.max(1.8, distLeft * 11.5);
-        }
-      } else if (airState === 'hover') {
-        airHoverTimer -= step;
-        // Gentle anime air-juggle bounce around targetY
-        const springAcc = (airTargetY - airY) * 28 - airVelY * 6.5;
-        airVelY += springAcc * step;
-        airY = Math.max(0.2, airY + airVelY * step);
-        if (airHoverTimer <= 0) {
-          airState = 'spiking';
-          airVelY = -6.0;
-        }
-      } else if (airState === 'spiking') {
-        airVelY -= 38 * step;
-        airY += airVelY * step;
-        if (airY <= 0) {
-          airY = 0;
-          airVelY = 0;
-          airState = 'grounded';
-          airSpinZ = 0;
-          airSpinZVel = 0;
-          rig.recoilPitchVel = 5.4;
-          triggerGroundWave(0xff451f);
+      // Airborne launch / hang-juggle / meteor-spike physics (skipped when driven deterministically by continuity plan)
+      if (!deterministicAirDriven) {
+        if (airState === 'rising') {
+          airY += airVelY * step;
+          const distLeft = airTargetY - airY;
+          if (distLeft <= 0.08 || airVelY <= 0.4) {
+            airY = airTargetY;
+            airVelY = 0;
+            airState = 'hover';
+          } else {
+            // Exponential ease into dramatic anime mid-air suspension apex
+            airVelY = Math.max(1.8, distLeft * 11.5);
+          }
+        } else if (airState === 'hover') {
+          airHoverTimer -= step;
+          // Gentle anime air-juggle bounce around targetY
+          const springAcc = (airTargetY - airY) * 28 - airVelY * 6.5;
+          airVelY += springAcc * step;
+          airY = Math.max(0.2, airY + airVelY * step);
+          if (airHoverTimer <= 0) {
+            airState = 'spiking';
+            airVelY = -6.0;
+          }
+        } else if (airState === 'spiking') {
+          airVelY -= 38 * step;
+          airY += airVelY * step;
+          if (airY <= 0) {
+            airY = 0;
+            airVelY = 0;
+            airState = 'grounded';
+            airSpinZ = 0;
+            airSpinZVel = 0;
+            rig.recoilPitchVel = 5.4;
+            triggerGroundWave(0xff451f);
+          }
         }
       }
 
@@ -558,6 +589,8 @@ function buildSparringDummy(): SparringDummyRig {
       airHoverTimer = 0;
       airSpinZ = 0;
       airSpinZVel = 0;
+      deterministicAirDriven = false;
+      prevDeterministicAirY = 0;
       pivot.position.set(0, 0.11, 0);
       pivot.rotation.set(0, 0, 0);
       hitRing.visible = false;

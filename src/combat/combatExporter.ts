@@ -4,7 +4,9 @@ import {
   COMBAT_52_REST_SPECS,
   CombatClipSpec,
   CombatSolvedTrack,
+  CombatStageChoreography,
   CombatTuningOptions,
+  ComboContinuityMode,
   TimingSidecarJSON,
   UnityStageChoreographyJSON,
   UnityTargetActionJSON,
@@ -15,6 +17,7 @@ import {
   mirrorLimbCode,
   solveCombatClipTrack,
 } from './combatSolver';
+import { computeComboContinuityPlan } from './adaptiveContinuity';
 
 /**
  * Pure +90° X rotation basis conversion Three.js -> Blender (det(C) = +1, NO reflection!):
@@ -116,8 +119,9 @@ function toUnityWarpEvent(
 function buildUnityChoreographySidecar(
   track: CombatSolvedTrack,
   tuning: CombatTuningOptions,
+  choreographyOverride?: CombatStageChoreography,
 ): UnityStageChoreographyJSON | undefined {
-  const choreo = track.clip.stageChoreography;
+  const choreo = choreographyOverride ?? track.clip.stageChoreography;
   if (!choreo) return undefined;
 
   const extraHold = Math.max(0, tuning.impactHoldFrames - 2);
@@ -178,9 +182,18 @@ function buildUnityChoreographySidecar(
 export function buildTimingSidecar(
   track: CombatSolvedTrack,
   tuning: CombatTuningOptions,
+  options?: {
+    choreographyOverride?: CombatStageChoreography;
+    continuityMode?: ComboContinuityMode;
+    adaptiveOverride?: boolean;
+  },
 ): TimingSidecarJSON {
   const mirroredLimbs = track.clip.limbs.map((l) => mirrorLimbCode(l, tuning.mirror));
-  const choreography = buildUnityChoreographySidecar(track, tuning);
+  const choreography = buildUnityChoreographySidecar(
+    track,
+    tuning,
+    options?.choreographyOverride,
+  );
   const rangedVolley =
     track.clip.rangedVolley && track.clip.rangedVolley.length > 0
       ? track.clip.rangedVolley.map((v) => ({
@@ -236,6 +249,8 @@ export function buildTimingSidecar(
     weaponMode: track.clip.weaponMode ?? 'unarmed',
     styleGroup: track.clip.styleGroup,
     unityRole: track.clip.unityRole,
+    ...(options?.continuityMode ? { continuityMode: options.continuityMode } : {}),
+    ...(options?.adaptiveOverride ? { adaptiveOverride: true } : {}),
     ...(choreography ? { choreography } : {}),
     ...(rangedVolley ? { rangedVolley } : {}),
   };
@@ -1293,6 +1308,7 @@ export function buildShonenCombatZip(
   tuning: CombatTuningOptions,
   packLabel: string,
   packSlug: string,
+  continuityMode: ComboContinuityMode = 'adaptive',
 ): Blob {
   // Deduplicate by clip.id while preserving requested order
   const uniqueClips: CombatClipSpec[] = [];
@@ -1305,6 +1321,11 @@ export function buildShonenCombatZip(
   }
 
   const tracks = uniqueClips.map((c) => solveCombatClipTrack(c, allClips, tuning));
+  // Compute shared adaptive choreography plan when exporting a combo sequence (2-8 moves)
+  const continuityPlan =
+    tracks.length > 1 && tracks.length <= 8
+      ? computeComboContinuityPlan(tracks, continuityMode)
+      : null;
   const entries: ZipEntryInput[] = [];
 
   // 1. Primary Blender Auto-Export Python script (generates per-clip .fbx + .blend)
@@ -1314,8 +1335,14 @@ export function buildShonenCombatZip(
   });
 
   // 2. Per-clip Timing + Unity Warp Choreography JSON sidecars (timing/<ClipName>.json)
-  for (const track of tracks) {
-    const sidecar = buildTimingSidecar(track, tuning);
+  for (let i = 0; i < tracks.length; i++) {
+    const track = tracks[i];
+    const tp = continuityPlan?.tracks[i];
+    const sidecar = buildTimingSidecar(track, tuning, {
+      choreographyOverride: tp?.effectiveChoreography,
+      continuityMode: continuityPlan ? continuityMode : undefined,
+      adaptiveOverride: Boolean(tp?.isAdaptiveAirMelee || tp?.isAdaptiveRangedAirTrack),
+    });
     entries.push({
       path: `timing/${track.clip.clipName}.json`,
       data: `${JSON.stringify(sidecar, null, 2)}\n`,

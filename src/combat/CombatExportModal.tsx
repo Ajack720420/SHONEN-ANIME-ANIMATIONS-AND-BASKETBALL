@@ -30,6 +30,7 @@ import {
   CombatCategoryId,
   CombatClipSpec,
   CombatTuningOptions,
+  ComboContinuityMode,
 } from './combatRigSpec';
 import { auditAllCombatClips, solveCombatClipTrack } from './combatSolver';
 
@@ -44,6 +45,7 @@ interface CombatExportModalProps {
   activeComboLabel?: string;
   customComboClips: CombatClipSpec[];
   tuning: CombatTuningOptions;
+  continuityMode?: ComboContinuityMode;
   onToast: (message: string) => void;
 }
 
@@ -56,6 +58,7 @@ export const CombatExportModal: React.FC<CombatExportModalProps> = ({
   activeComboLabel,
   customComboClips,
   tuning,
+  continuityMode = 'adaptive',
   onToast,
 }) => {
   const hasActiveCombo = activeComboClips.length > 1;
@@ -146,6 +149,7 @@ export const CombatExportModal: React.FC<CombatExportModalProps> = ({
         tuning,
         scopeMeta.label,
         scopeMeta.slug,
+        continuityMode,
       );
       const filename = `CourtRig_ShonenCombat_${scopeMeta.slug}_${stanceTag}_60fps.zip`;
       triggerFileDownload(zipBlob, filename, 'application/zip');

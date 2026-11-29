@@ -894,7 +894,7 @@ const _qTRight = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0,
 const _qTRightInv = _qTRight.clone().invert();
 const _qConvTmp = new THREE.Quaternion();
 
-function iPoseQuatToTPoseQuatThree(
+export function iPoseQuatToTPoseQuatThree(
   boneName: BoneName,
   qLocal: [number, number, number, number],
 ): [number, number, number, number] {
